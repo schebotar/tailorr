@@ -56,6 +56,9 @@ class RutorIndexer:
         self.http = http
         self.metrics = metrics
         self.base_url = (getattr(config, "rutor_base_url", "") or "https://rutor.is").rstrip("/")
+        self.fallback_url = (
+            getattr(config, "rutor_fallback_url", "") or "https://rutor.info"
+        ).rstrip("/")
         self._last_request = 0.0
         self._min_interval = float(getattr(config, "rutor_min_interval_s", 1.0) or 0.0)
         self._interval_lock = threading.Lock()
@@ -82,16 +85,35 @@ class RutorIndexer:
         }
 
     def _fetch(self, url: str) -> str:
-        self._wait_interval()
-        try:
-            resp = self.http.request(
-                "GET", url, headers=self._headers(), allowed_hosts=self.config.allowed_hosts
-            )
-        except HTTPError as exc:
-            raise IndexerError(f"RuTor request failed: {sanitize_text(exc, 200)}") from exc
-        if resp.status != 200:
-            raise IndexerError(f"RuTor returned HTTP {resp.status}")
-        return resp.text()
+        # rutor.is периодически отдаёт 502 на популярные запросы/пачки запросов;
+        # зеркало rutor.info — тот же контент. Делаем до двух попыток на каждом
+        # домене (пауза 0.3 с) и переключаемся на запасной домен.
+        candidates = [url]
+        if self.fallback_url and self.fallback_url != self.base_url and url.startswith(self.base_url):
+            candidates.append(self.fallback_url + url[len(self.base_url):])
+        last_error = "unknown error"
+        for candidate in candidates:
+            for attempt in range(2):
+                self._wait_interval()
+                try:
+                    resp = self.http.request(
+                        "GET",
+                        candidate,
+                        headers=self._headers(),
+                        allowed_hosts=self.config.allowed_hosts,
+                        timeout=20.0,
+                    )
+                except HTTPError as exc:
+                    last_error = sanitize_text(exc, 200)
+                    time.sleep(0.3)
+                    continue
+                if resp.status == 200:
+                    return resp.text()
+                last_error = f"RuTor returned HTTP {resp.status}"
+                if resp.status not in (429, 500, 502, 503, 504):
+                    break
+                time.sleep(0.3)
+        raise IndexerError(f"RuTor request failed: {last_error}")
 
     def search(self, query: SearchQuery) -> list[Release]:
         q = (query.q or "").strip()
@@ -117,7 +139,7 @@ class RutorIndexer:
         if len(cat_ids) == 1:
             results = [fetch_cat(cat_ids[0])]
         else:
-            with ThreadPoolExecutor(max_workers=min(4, len(cat_ids))) as pool:
+            with ThreadPoolExecutor(max_workers=min(2, len(cat_ids))) as pool:
                 results = list(pool.map(fetch_cat, cat_ids))
         errors = []
         for cat_id, html, err in results:
@@ -282,18 +304,27 @@ class RutorIndexer:
         if not m:
             raise IndexerError("RuTor: invalid torrent id")
         torrent_id = m.group(1)
-        url = f"https://d.rutor.info/download/{torrent_id}"
-        self._wait_interval()
-        try:
-            resp = self.http.request(
-                "GET",
-                url,
-                headers=self._headers(),
-                allowed_hosts=self.config.allowed_hosts,
-            )
-        except HTTPError as exc:
-            raise IndexerError(f"RuTor download failed: {sanitize_text(exc, 200)}") from exc
-        if resp.status != 200 or not resp.body:
-            raise IndexerError(f"RuTor download returned HTTP {resp.status}")
-        filename = f"rutor-{torrent_id}.torrent"
-        return resp.body, filename
+        last_error = "unknown error"
+        for host in ("d.rutor.info", "rutor.info", "rutor.is"):
+            url = f"https://{host}/download/{torrent_id}"
+            for attempt in range(2):
+                self._wait_interval()
+                try:
+                    resp = self.http.request(
+                        "GET",
+                        url,
+                        headers=self._headers(),
+                        allowed_hosts=self.config.allowed_hosts,
+                        timeout=20.0,
+                    )
+                except HTTPError as exc:
+                    last_error = sanitize_text(exc, 200)
+                    time.sleep(0.3)
+                    continue
+                if resp.status == 200 and resp.body:
+                    return resp.body, f"rutor-{torrent_id}.torrent"
+                last_error = f"RuTor download returned HTTP {resp.status}"
+                if resp.status not in (429, 500, 502, 503, 504):
+                    break
+                time.sleep(0.3)
+        raise IndexerError(f"RuTor download failed: {last_error}")

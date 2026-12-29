@@ -52,6 +52,7 @@ class Config:
     rutracker_password: str = ""
     rutracker_base_url: str = "https://rutracker.net"
     rutor_base_url: str = "https://rutor.is"
+    rutor_fallback_url: str = "https://rutor.info"
     rutracker_min_interval_s: float = 2.0
     rutor_min_interval_s: float = 0.4
     cache_ttl_s: int = 60
@@ -126,6 +127,9 @@ class Config:
             ),
             rutor_base_url=(
                 os.environ.get("RUTOR_BASE_URL", "https://rutor.is").strip().rstrip("/")
+            ),
+            rutor_fallback_url=(
+                os.environ.get("RUTOR_FALLBACK_URL", "https://rutor.info").strip().rstrip("/")
             ),
             rutracker_min_interval_s=_env_float("RUTRACKER_MIN_INTERVAL_S", 2.0, 0.0),
             rutor_min_interval_s=_env_float("RUTOR_MIN_INTERVAL_S", 0.4, 0.0),

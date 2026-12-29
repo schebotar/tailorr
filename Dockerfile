@@ -2,7 +2,7 @@
 # База — Debian bookworm, Chromium ставится из bookworm-security (обновляется при сборке).
 FROM debian:bookworm-slim
 
-ARG BUILD_VERSION=0.1
+ARG BUILD_VERSION=0.2
 ARG VCS_REF=unknown
 LABEL org.opencontainers.image.title="tailorr" \
       org.opencontainers.image.description="Jackett/Torznab-compatible indexer for RuTracker and RuTor" \

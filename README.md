@@ -114,8 +114,10 @@ JSON-роуты отдают 401 JSON, Torznab — 401 XML `<error>`.
 
 - Только HTTP через WARP, без браузера и логина.
 - Поиск по разделам rutor (`/search/0/{cat}/0/0/{query}`), запросы к разным
-  категориям одного поиска выполняются параллельно (до 4), с паузой
-  `RUTOR_MIN_INTERVAL_S` между стартами.
+  категориям одного поиска выполняются параллельно (до 2), с паузой
+  `RUTOR_MIN_INTERVAL_S` между стартами. При 429/5xx/сетевых ошибках — до двух
+  попыток на `rutor.is`, затем переключение на запасное зеркало `rutor.info`
+  (`RUTOR_FALLBACK_URL`).
 - Из строки выдачи достаются название, magnet, infohash, размер, сиды/пиры,
   дата, ссылка на `.torrent`; magnet отдаётся в `MagnetUri` и `magneturl`.
 - При частичной ошибке категории возвращаются остальные; если не удалось ничего —
@@ -134,6 +136,7 @@ JSON-роуты отдают 401 JSON, Torznab — 401 XML `<error>`.
 | `RUTRACKER_USERNAME` / `RUTRACKER_PASSWORD` | аккаунт RuTracker | пусто |
 | `RUTRACKER_BASE_URL` | домен RuTracker (`.net` быстрее `.org` через WARP) | `https://rutracker.net` |
 | `RUTOR_BASE_URL` | базовый URL RuTor | `https://rutor.is` |
+| `RUTOR_FALLBACK_URL` | запасное зеркало RuTor (при 502/сетевых ошибках) | `https://rutor.info` |
 | `RUTRACKER_MIN_INTERVAL_S` | пауза между HTTP-запросами к RuTracker | `2` |
 | `RUTOR_MIN_INTERVAL_S` | пауза между стартами запросов к RuTor | `0.4` |
 | `CACHE_TTL_S` | кэш результатов поиска | `60` |
