@@ -71,6 +71,8 @@ GET /api/v2.0/indexers/{rutracker|rutor|all|status:healthy}/results/torznab/api
 ```
 
 - `t=caps` — категории, режимы поиска;
+- `t=indexers&configured=true` — список индексеров (`rutracker`, `rutor`) для
+  qBittorrent-плагина Jackett; в `<item>` есть `<jackettindexer>`;
 - `t=search`/`tvsearch`/`movie`/`music` — RSS с `<torznab:attr>` (`seeders`,
   `peers`, `infohash`, `magneturl`, `category`, …); у RuTracker для
   `tvsearch` к запросу добавляется сезон/серия;

@@ -72,6 +72,7 @@ def release_json(r: Release) -> dict[str, Any]:
     for extra in categories[1:]:
         if extra not in category:
             category.append(extra)
+    peers_json = max(0, int(r.peers) - int(r.seeders)) if r.indexer == "rutor" else int(r.peers)
     return {
         "FirstSeen": "0001-01-01T00:00:00",
         "Tracker": r.indexer_name,
@@ -89,7 +90,7 @@ def release_json(r: Release) -> dict[str, Any]:
         "Grabs": int(r.grabs),
         "Description": r.description,
         "Seeders": int(r.seeders),
-        "Peers": int(r.peers),
+        "Peers": peers_json,
         "InfoHash": r.infohash or None,
         "MagnetUri": r.magnet or None,
         "MinimumRatio": 1.0,

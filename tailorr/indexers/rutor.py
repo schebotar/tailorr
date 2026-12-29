@@ -222,7 +222,7 @@ class RutorIndexer:
                     link=link,
                     size=size,
                     seeders=seeders,
-                    peers=peers,
+                    peers=seeders + peers,
                     publish_date=publish,
                     categories=cats,
                     tracker_category=rutor_cat_id,

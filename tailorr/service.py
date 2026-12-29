@@ -205,6 +205,8 @@ class IndexerService:
         t = (self._first(params, "t") or "search").lower()
         if t == "caps":
             return 200, "application/xml; charset=utf-8", self._caps_xml().encode("utf-8")
+        if t == "indexers":
+            return 200, "application/xml; charset=utf-8", self._indexers_xml(selected).encode("utf-8")
         if t == "get":
             ident = self._first(params, "id")
             if not ident:
@@ -300,6 +302,7 @@ class IndexerService:
                 f"<pubDate>{escape(parse_iso_to_rfc(r.publish_date))}</pubDate>",
                 f"<size>{int(r.size)}</size>",
                 f"<description>{escape(r.description or r.title)}</description>",
+                f"<jackettindexer>{escape(r.indexer_name)}</jackettindexer>",
             ]
             for c in cats:
                 item.append(f'<category>{int(c)}</category>')
@@ -326,6 +329,23 @@ class IndexerService:
             item.append("</item>")
             parts.append("".join(item))
         parts.append("</channel></rss>")
+        return "".join(parts)
+
+    def _indexers_xml(self, selected: list[str]) -> str:
+        parts = [
+            '<?xml version="1.0" encoding="UTF-8"?>',
+            "<indexers>",
+        ]
+        for idx in selected:
+            if idx not in self.indexers:
+                continue
+            inst = self.indexers[idx]
+            parts.append(
+                f'<indexer id="{idx}" name={quoteattr(inst.name)} '
+                f'description={quoteattr(inst.name)} type={quoteattr(getattr(inst, "tracker_type", "public"))} '
+                'language="ru-RU" configured="true" />'
+            )
+        parts.append("</indexers>")
         return "".join(parts)
 
     def _caps_xml(self) -> str:

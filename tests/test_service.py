@@ -144,6 +144,18 @@ class ServiceTests(unittest.TestCase):
             "{http://torznab.com/schemas/2015/feed}attr")}
         self.assertTrue(attrs_r["magneturl"].startswith("magnet:?"))
 
+    def test_torznab_indexers_for_qbittorrent_plugin(self):
+        status, ctype, body = self.service.torznab("all", {"t": ["indexers"], "configured": ["true"]})
+        self.assertEqual(status, 200)
+        root = ET.fromstring(body)
+        self.assertEqual(root.tag, "indexers")
+        ids = [x.attrib.get("id") for x in root.findall("indexer")]
+        self.assertEqual(ids, ["rutracker", "rutor"])
+        # в item должен быть jackettindexer (его читают TorrServer и qBittorrent-плагин)
+        status, ctype, rss = self.service.torznab("all", {"t": ["search"], "q": ["matrix"]})
+        item = ET.fromstring(rss).find("./channel/item")
+        self.assertIn(item.findtext("jackettindexer"), ("RuTracker.org", "RuTor"))
+
     def test_torznab_get_returns_torrent(self):
         status, ctype, body = self.service.torznab("rutracker", {"t": ["get"], "id": ["1"]})
         self.assertEqual(status, 200)

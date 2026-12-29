@@ -65,7 +65,7 @@ class RutorTests(unittest.TestCase):
         r = rows[0]
         self.assertEqual(r.title, "Bad Matrix - Dangerous Game (2026) MP3")
         self.assertEqual(r.size, int(82.73 * 1024 * 1024))
-        self.assertEqual((r.seeders, r.peers), (12, 3))
+        self.assertEqual((r.seeders, r.peers), (12, 15))
         self.assertEqual(r.categories, [2000])
         self.assertEqual(r.tracker_category, 1)
         self.assertEqual(r.infohash, "06555d165746e815b0ab5b16de37ed24f9142595")
@@ -74,7 +74,7 @@ class RutorTests(unittest.TestCase):
         self.assertEqual(r.publish_date, "2026-09-06T00:00:00+03:00")
         r2 = rows[1]
         self.assertEqual(r2.size, int(265.94 * 1024 ** 3))
-        self.assertEqual((r2.seeders, r2.peers), (16, 8))
+        self.assertEqual((r2.seeders, r2.peers), (16, 24))
 
     def test_parse_all_infers_category(self):
         rows = self.idx.parse_search(HTML, 0)
