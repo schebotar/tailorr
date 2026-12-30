@@ -33,7 +33,6 @@ class RutorTests(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.cfg = Config(
             data_dir=self.tmp,
-            allow_direct=True,
             api_key="testkey",
             public_base_url="https://tailorr.example.com",
             rutor_min_interval_s=0,
@@ -41,7 +40,7 @@ class RutorTests(unittest.TestCase):
         self.idx = RutorIndexer(
             self.cfg,
             Logger("info", stream=open(os.devnull, "w")),
-            ProxyHTTPClient(allow_direct=True, proxy_url=""),
+            ProxyHTTPClient(proxy_url=""),
         )
 
     def test_category_filter_fixes_lampa_movies(self):

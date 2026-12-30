@@ -973,7 +973,6 @@ class BrowserManager:
             trace_url=config.warp_trace_url,
             expected_ip=config.warp_expected_ip,
             expected_ip_prefix=config.warp_expected_ip_prefix,
-            allow_direct=config.allow_direct,
         )
         self._bridge: LocalProxyBridge | None = None
         self._browser: ChromiumProcess | None = None
@@ -1050,7 +1049,7 @@ class BrowserManager:
                     break
 
     def _ensure_bridge(self) -> int | None:
-        if self.config.allow_direct or self.egress.proxy is None:
+        if self.egress.proxy is None:
             return None
         if self._bridge is None:
             self._bridge = LocalProxyBridge(self.egress.proxy)

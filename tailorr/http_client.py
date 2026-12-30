@@ -1,8 +1,8 @@
-"""HTTP-клиент через WARP/прокси на стандартной библиотеке.
+"""HTTP-клиент через прокси/WARP на стандартной библиотеке.
 
 Использует тот же proxy.open_via_proxy, что и браузер, поэтому поиск и
 скачивание на RuTracker/RuTor идут с того же egress IP, что и получение
-cf_clearance в Chromium. Прямой egress запрещён, если allow_direct=False.
+cf_clearance в Chromium. При пустом PROXY_URL запросы идут напрямую.
 """
 
 from __future__ import annotations
@@ -40,19 +40,15 @@ class HTTPResponse:
 class ProxyHTTPClient:
     def __init__(
         self,
-        proxy_url: str = "socks5://warp:9091",
+        proxy_url: str = "",
         username: str = "",
         password: str = "",
-        allow_direct: bool = False,
         timeout: float = 25.0,
         max_redirects: int = 3,
     ):
         from .proxy import parse_proxy_config
 
-        self.allow_direct = allow_direct
         self.proxy: ProxyConfig | None = parse_proxy_config(proxy_url, username, password)
-        if not allow_direct and self.proxy is None:
-            raise HTTPError("PROXY_URL пуст, а прямой egress запрещён")
         self.timeout = timeout
         self.max_redirects = max_redirects
 
@@ -76,7 +72,7 @@ class ProxyHTTPClient:
         sock: socket.socket | None = None
         resp: http.client.HTTPResponse | None = None
         try:
-            if self.proxy is not None and not self.allow_direct:
+            if self.proxy is not None:
                 sock = open_via_proxy(self.proxy, host, port, timeout=min(timeout, 15.0))
             else:
                 sock = socket.create_connection((host, port), timeout=min(timeout, 15.0))

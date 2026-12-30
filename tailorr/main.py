@@ -38,7 +38,6 @@ def main() -> int:
             proxy_url=config.proxy_url,
             username=config.proxy_username,
             password=config.proxy_password,
-            allow_direct=config.allow_direct,
         )
     except (HTTPError, ProxyError) as exc:
         logger.error("invalid_http_proxy_config", error=sanitize_text(exc, 300))

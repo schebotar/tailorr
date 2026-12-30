@@ -8,7 +8,7 @@ LABEL org.opencontainers.image.title="tailorr" \
       org.opencontainers.image.description="Jackett/Torznab-compatible indexer for RuTracker and RuTor" \
       org.opencontainers.image.version="${BUILD_VERSION}" \
       org.opencontainers.image.revision="${VCS_REF}" \
-      org.opencontainers.image.source="https://github.com/schebotar/server-setup"
+      org.opencontainers.image.source="https://github.com/schebotar/tailorr"
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \

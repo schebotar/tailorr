@@ -11,7 +11,7 @@ from tailorr.sessions import DEFAULT_SESSION_ID, SessionError, SessionStore
 
 
 def make_config(tmp):
-    c = Config(data_dir=tmp, proxy_url="socks5://127.0.0.1:1", allow_direct=True)
+    c = Config(data_dir=tmp, proxy_url="socks5://127.0.0.1:1")
     return c
 
 

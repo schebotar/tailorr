@@ -94,7 +94,6 @@ class RuTrackerTests(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.cfg = Config(
             data_dir=self.tmp,
-            allow_direct=True,
             api_key="testkey",
             public_base_url="https://tailorr.example.com",
             rutracker_username="user",

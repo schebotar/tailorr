@@ -144,7 +144,6 @@ class BrowserManagerTests(unittest.TestCase):
         self.cfg = Config(
             data_dir=self.tmp,
             min_request_interval_s=0,
-            allow_direct=True,
             clearance_backoff_s=0,
             challenge_retry_backoff_s=0,
         )

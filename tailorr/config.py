@@ -46,7 +46,7 @@ class Config:
     port: int = 9117
     log_level: str = "info"
     api_key: str = ""
-    public_base_url: str = "https://tailorr.example.com"
+    public_base_url: str = "http://localhost:9117"
     # --- трекеры ---
     rutracker_username: str = ""
     rutracker_password: str = ""
@@ -71,14 +71,14 @@ class Config:
     accept_language: str = "ru-RU,ru,en-US,en"
     timezone: str = "Europe/Moscow"
     # --- egress ---
-    proxy_url: str = "socks5://warp:9091"
+    # Пустой PROXY_URL — прямой egress; WARP/прокси опциональны.
+    proxy_url: str = ""
     proxy_username: str = ""
     proxy_password: str = ""
-    require_warp: bool = True
+    require_warp: bool = False
     warp_trace_url: str = "https://www.cloudflare.com/cdn-cgi/trace"
     warp_expected_ip: str = ""
     warp_expected_ip_prefix: str = ""
-    allow_direct: bool = False
     # --- безопасность/хосты ---
     allowed_hosts: list[str] = field(
         default_factory=lambda: [
@@ -119,7 +119,7 @@ class Config:
             log_level=os.environ.get("LOG_LEVEL", "info").strip().lower() or "info",
             api_key=os.environ.get("API_KEY", "").strip(),
             public_base_url=(
-                os.environ.get("PUBLIC_BASE_URL", "https://tailorr.example.com").strip().rstrip("/")
+                os.environ.get("PUBLIC_BASE_URL", "http://localhost:9117").strip().rstrip("/")
             ),
             rutracker_username=os.environ.get("RUTRACKER_USERNAME", ""),
             rutracker_password=os.environ.get("RUTRACKER_PASSWORD", ""),
@@ -151,16 +151,15 @@ class Config:
                 "ACCEPT_LANGUAGE", "ru-RU,ru,en-US,en"
             ),
             timezone=os.environ.get("TZ", "Europe/Moscow").strip() or "Europe/Moscow",
-            proxy_url=os.environ.get("PROXY_URL", "socks5://warp:9091").strip(),
+            proxy_url=os.environ.get("PROXY_URL", "").strip(),
             proxy_username=os.environ.get("PROXY_USERNAME", ""),
             proxy_password=os.environ.get("PROXY_PASSWORD", ""),
-            require_warp=_env_bool("REQUIRE_WARP", True),
+            require_warp=_env_bool("REQUIRE_WARP", False),
             warp_trace_url=os.environ.get(
                 "WARP_TRACE_URL", "https://www.cloudflare.com/cdn-cgi/trace"
             ).strip(),
             warp_expected_ip=os.environ.get("WARP_EXPECTED_IP", "").strip(),
             warp_expected_ip_prefix=os.environ.get("WARP_EXPECTED_IP_PREFIX", "").strip(),
-            allow_direct=_env_bool("ALLOW_DIRECT", False),
             allowed_hosts=_env_list(
                 "ALLOWED_HOSTS",
                 ["rutracker.org", "rutracker.net", "rutor.is", "rutor.info", "d.rutor.info"],
@@ -183,6 +182,8 @@ class Config:
     def validate(self) -> None:
         if not self.allowed_hosts:
             raise ValueError("ALLOWED_HOSTS пуст")
+        if self.require_warp and not self.proxy_url:
+            raise ValueError("REQUIRE_WARP=true, но PROXY_URL пуст — проверять WARP не через что")
         if self.default_timeout_ms > self.max_timeout_ms:
             self.default_timeout_ms = self.max_timeout_ms
         if not self.display.startswith(":") or not self.display[1:].split(".")[0].isdigit():

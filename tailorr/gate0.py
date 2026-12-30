@@ -199,7 +199,6 @@ def run_turnstile_page(
         trace_url=config.warp_trace_url,
         expected_ip=config.warp_expected_ip,
         expected_ip_prefix=config.warp_expected_ip_prefix,
-        allow_direct=config.allow_direct,
     )
     q_proxy = egress.check()
     report: dict[str, Any] = {
@@ -214,7 +213,7 @@ def run_turnstile_page(
     try:
         xvfb.ensure()
         bridge_port = None
-        if not config.allow_direct and egress.proxy is not None:
+        if egress.proxy is not None:
             bridge = LocalProxyBridge(egress.proxy)
             bridge_port = bridge.start()
         browser = ChromiumProcess(config, logger, bridge_port=bridge_port)

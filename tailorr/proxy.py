@@ -319,9 +319,11 @@ def fetch_trace(
     proxy: ProxyConfig | None,
     trace_url: str,
     timeout: float = 8.0,
-    allow_direct: bool = False,
 ) -> dict[str, str]:
-    """GET trace_url (через прокси, если он задан) и разбирает key=value."""
+    """GET trace_url (через прокси, если он задан) и разбирает key=value.
+
+    При пустом прокси — прямой egress.
+    """
     parts = urlsplit(trace_url)
     if parts.scheme not in ("https", "http") or not parts.hostname:
         raise EgressUnavailable(f"invalid WARP_TRACE_URL: {trace_url!r}")
@@ -335,10 +337,8 @@ def fetch_trace(
     try:
         if proxy is not None:
             sock = open_via_proxy(proxy, host, port, timeout=timeout)
-        elif allow_direct:
-            sock = socket.create_connection((host, port), timeout=timeout)
         else:
-            raise EgressUnavailable("egress proxy is not configured (direct egress is forbidden)")
+            sock = socket.create_connection((host, port), timeout=timeout)
         sock.settimeout(max(0.1, deadline - time.monotonic()))
         if parts.scheme == "https":
             ctx = ssl.create_default_context()
@@ -375,24 +375,23 @@ def fetch_trace(
 
 
 class EgressChecker:
-    """Проверяет, что egress идёт через WARP и IP/префикс соответствуют ожиданию."""
+    """Проверяет, что egress идёт через WARP и IP/префикс соответствуют ожиданию.
+
+    При пустом прокси egress прямой, а проверка WARP отключена (см. конфигурацию).
+    """
 
     def __init__(
         self,
-        proxy_url: str = "socks5://warp:9091",
+        proxy_url: str = "",
         username: str = "",
         password: str = "",
-        require_warp: bool = True,
+        require_warp: bool = False,
         trace_url: str = "https://www.cloudflare.com/cdn-cgi/trace",
         expected_ip: str = "",
         expected_ip_prefix: str = "",
-        allow_direct: bool = False,
         timeout: float = 8.0,
     ):
-        self.allow_direct = allow_direct
         self.proxy = parse_proxy_config(proxy_url, username, password)
-        if not allow_direct and self.proxy is None:
-            raise ProxyError("PROXY_URL пуст, а прямой egress запрещён")
         self.require_warp = require_warp
         self.trace_url = trace_url
         self.expected_ip = expected_ip
@@ -405,10 +404,9 @@ class EgressChecker:
     def check(self) -> EgressInfo:
         try:
             trace = fetch_trace(
-                None if self.allow_direct else self.proxy,
+                self.proxy,
                 self.trace_url,
                 timeout=self.timeout,
-                allow_direct=self.allow_direct,
             )
             ip = trace.get("ip", "")
             warp = trace.get("warp", "")
