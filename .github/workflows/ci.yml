@@ -1,0 +1,75 @@
+# CI: тесты, линт воркфлоу, проверка утечек, сборка образа (без пуша).
+#
+# Гоняется на каждый PR и на каждый мерж в master. Пуш в реестр образов
+# здесь не делается — это работа release.yml по тегу v*.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+permissions:
+  contents: read
+
+jobs:
+  workflow-and-secrets:
+    name: Линт воркфлоу и поиск утечек
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # gitleaks нужна вся история
+
+      - name: Проверка workflow-файлов
+        run: |
+          bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
+          ./actionlint -color .github/workflows/*.yml
+
+      # Ищет секреты в рабочем дереве и во всей истории коммитов.
+      - name: Поиск утечек
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  test:
+    name: Тесты
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Тесты офлайн: живые трекеры не дёргаются, браузер не стартует.
+      - name: python -m unittest discover
+        run: python -m unittest discover -s tests -v
+
+  docker:
+    name: Сборка образа (без пуша)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: docker build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          tags: tailorr:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
