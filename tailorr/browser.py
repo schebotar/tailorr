@@ -1024,6 +1024,31 @@ class BrowserManager:
             except Exception as exc:
                 self.logger.warn("janitor_error", error=sanitize_text(exc, 200))
 
+    def close_browser(self) -> None:
+        """Закрыть Chromium/Xvfb после решения challenge/логина.
+
+        Держать headful Chromium с программным GL в фоне нельзя: его GPU-процесс
+        постоянно жрёт ~100% ядра. Профиль и cookies остаются в хранилище сессий,
+        при следующем challenge браузер поднимется заново.
+        """
+        with self._lock:
+            self._close_active(wipe_profile=False)
+            try:
+                self.xvfb.stop()
+            except Exception:
+                pass
+            # Chromium-zygote после закрытия браузера переподчиняются PID 1
+            # (нашему python) и могут остаться зомби — подбираем их.
+            for _ in range(16):
+                try:
+                    pid, _status = os.waitpid(-1, os.WNOHANG)
+                except ChildProcessError:
+                    break
+                except Exception:
+                    break
+                if pid == 0:
+                    break
+
     def _ensure_bridge(self) -> int | None:
         if self.config.allow_direct or self.egress.proxy is None:
             return None

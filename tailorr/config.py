@@ -50,7 +50,8 @@ class Config:
     # --- трекеры ---
     rutracker_username: str = ""
     rutracker_password: str = ""
-    rutracker_base_url: str = "https://rutracker.net"
+    rutracker_base_url: str = "https://rutracker.org"
+    rutracker_fallback_url: str = "https://rutracker.net"
     rutor_base_url: str = "https://rutor.is"
     rutor_fallback_url: str = "https://rutor.info"
     rutracker_min_interval_s: float = 2.0
@@ -123,7 +124,10 @@ class Config:
             rutracker_username=os.environ.get("RUTRACKER_USERNAME", ""),
             rutracker_password=os.environ.get("RUTRACKER_PASSWORD", ""),
             rutracker_base_url=(
-                os.environ.get("RUTRACKER_BASE_URL", "https://rutracker.net").strip().rstrip("/")
+                os.environ.get("RUTRACKER_BASE_URL", "https://rutracker.org").strip().rstrip("/")
+            ),
+            rutracker_fallback_url=(
+                os.environ.get("RUTRACKER_FALLBACK_URL", "https://rutracker.net").strip().rstrip("/")
             ),
             rutor_base_url=(
                 os.environ.get("RUTOR_BASE_URL", "https://rutor.is").strip().rstrip("/")

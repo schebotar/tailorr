@@ -1,3 +1,3 @@
 """tailorr — преемник Jackett: свой Jackett/Torznab-индексер для RuTracker и RuTor."""
 
-VERSION = "tailorr-0.3"
+VERSION = "tailorr-0.6"

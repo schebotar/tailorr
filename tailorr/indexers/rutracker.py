@@ -44,32 +44,52 @@ class RuTrackerIndexer:
         self.manager = manager
         self.http = http
         self.metrics = metrics
-        # ruTracker.org через WARP отвечает ~20 с (серверная задержка/anti-bot),
-        # а зеркало rutracker.net — за доли секунды. Домен настраивается env.
-        self.base_url = (
-            getattr(config, "rutracker_base_url", "") or "https://rutracker.net"
-        ).rstrip("/")
-        self.login_url = self.base_url + "/forum/login.php"
-        self.search_url = self.base_url + "/forum/tracker.php"
+        # Зеркала RuTracker (rutracker.org / rutracker.net) периодически по
+        # очереди отвечают ~20 с/таймаутом через WARP; рабочий домен меняется.
+        # Храним cookies/логин для каждого домена и переключаемся автоматически.
+        self.hosts: list[str] = []
+        for raw in (
+            getattr(config, "rutracker_base_url", "") or "https://rutracker.org",
+            getattr(config, "rutracker_fallback_url", "") or "https://rutracker.net",
+        ):
+            h = str(raw).strip().rstrip("/")
+            if h and h not in self.hosts:
+                self.hosts.append(h)
+        if not self.hosts:
+            self.hosts = ["https://rutracker.org"]
+        self._preferred_host = self.hosts[0]
         self.username = getattr(config, "rutracker_username", "")
         self.password = getattr(config, "rutracker_password", "")
         self._lock = threading.RLock()
+        self._login_lock = threading.Lock()
         self._last_http = 0.0
         self._min_interval = float(getattr(config, "rutracker_min_interval_s", 2.0) or 0.0)
         self._topic_hrefs: dict[str, str] = {}
-        self._last_login = 0.0
+        self._last_login_by_host: dict[str, float] = {}
 
     # ------------------------------------------------------------ helpers
 
-    def _headers(self, state, accept: str = "text/html,application/xhtml+xml,*/*;q=0.8") -> dict[str, str]:
+    def _ordered_hosts(self) -> list[str]:
+        return [self._preferred_host] + [h for h in self.hosts if h != self._preferred_host]
+
+    @staticmethod
+    def _cookie_host(c: dict) -> str:
+        return str(c.get("domain") or "").lstrip(".").lower()
+
+    @staticmethod
+    def _host_matches(cookie_host: str, hostname: str) -> bool:
+        if not cookie_host:
+            return False
+        return hostname == cookie_host or hostname.endswith("." + cookie_host)
+
+    def _headers(self, state, url: str, accept: str = "text/html,application/xhtml+xml,*/*;q=0.8") -> dict[str, str]:
+        target_host = (urlsplit(url).hostname or "").lower()
         cookies = []
         for c in getattr(state, "cookies", []) or []:
             name = str(c.get("name") or "")
             if not name:
                 continue
-            domain = str(c.get("domain") or "").lstrip(".").lower()
-            if domain and not (domain == "rutracker.org" or domain.endswith(".rutracker.org")
-                               or domain == "rutracker.net" or domain.endswith(".rutracker.net")):
+            if not self._host_matches(self._cookie_host(c), target_host):
                 continue
             cookies.append(f"{name}={c.get('value', '')}")
         headers = {
@@ -80,17 +100,27 @@ class RuTrackerIndexer:
             ),
             "Accept": accept,
             "Accept-Language": "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
-            "Referer": self.base_url + "/forum/index.php",
+            "Referer": self._origin(url) + "/forum/index.php",
         }
         if cookies:
             headers["Cookie"] = "; ".join(cookies)
         return headers
 
+    @staticmethod
+    def _origin(url: str) -> str:
+        p = urlsplit(url)
+        return f"{p.scheme}://{p.netloc}" if p.scheme and p.netloc else url.rstrip("/")
+
     def _state(self):
         return self.manager.store.get(None, create_default=True)
 
-    def _has_login_cookie(self, state) -> bool:
-        return any(str(c.get("name")) == "bb_session" for c in getattr(state, "cookies", []) or [])
+    def _has_login_cookie(self, state, host: str | None = None) -> bool:
+        hostname = (urlsplit(host or self._preferred_host).hostname or "").lower()
+        return any(
+            str(c.get("name")) == "bb_session"
+            and self._host_matches(self._cookie_host(c), hostname)
+            for c in getattr(state, "cookies", []) or []
+        )
 
     @staticmethod
     def _is_challenge(resp) -> bool:
@@ -128,9 +158,9 @@ class RuTrackerIndexer:
         return self.http.request(
             "GET",
             url,
-            headers=self._headers(state, accept),
+            headers=self._headers(state, url, accept),
             allowed_hosts=self.config.allowed_hosts,
-            timeout=35.0,
+            timeout=12.0,
         )
 
     def _browser_request(self, method: str, url: str, fields: list[tuple[str, str]] | None = None, timeout_s: float = 150.0) -> dict:
@@ -170,22 +200,47 @@ class RuTrackerIndexer:
             return ""
         return re.sub(r"\s+", " ", m.group(1)).strip()[:160]
 
-    def _login(self) -> None:
+    def _close_browser(self) -> None:
+        fn = getattr(self.manager, "close_browser", None)
+        if callable(fn):
+            try:
+                fn()
+            except Exception:
+                pass
+
+    def _ensure_login(self, host: str | None = None) -> None:
+        host = (host or self._preferred_host).rstrip("/")
+        if self._has_login_cookie(self._state(), host):
+            return
+        with self._login_lock:
+            if not self._has_login_cookie(self._state(), host):
+                self._login(host)
+
+    def _login(self, host: str | None = None) -> None:
+        host = (host or self._preferred_host).rstrip("/")
+        try:
+            self._login_inner(host)
+        finally:
+            self._close_browser()
+
+    def _login_inner(self, host: str) -> None:
         if not self.username or not self.password:
             raise IndexerError("RuTracker: RUTRACKER_USERNAME/RUTRACKER_PASSWORD не заданы")
-        if time.monotonic() - self._last_login < 5.0:
+        if time.monotonic() - self._last_login_by_host.get(host, 0.0) < 5.0:
             raise IndexerError("RuTracker login failed recently")
-        self._last_login = time.monotonic()
-        self.logger.info("rutracker_login_start")
+        self._last_login_by_host[host] = time.monotonic()
+        self.logger.info("rutracker_login_start", host=urlsplit(host).hostname)
         # Сначала GET login.php через браузер: это отделяет Cloudflare challenge
         # от POST с паролем (иначе CF-челлендж на POST может не повторить форму).
+        login_url = host + "/forum/login.php"
         try:
-            get_sol = self._browser_request("GET", self.login_url)
+            get_sol = self._browser_request("GET", login_url)
         except Exception as exc:
             self.logger.error("rutracker_login_failed", stage="get_login", error=sanitize_text(exc, 250))
             raise IndexerError(f"RuTracker login failed: {sanitize_text(exc, 200)}") from exc
         get_html = str(get_sol.get("response") or "")
         if self._is_logged_in(get_html):
+            self._preferred_host = host
             self.logger.info("rutracker_login_ok", stage="already")
             return
         if self._has_captcha(get_html):
@@ -202,7 +257,7 @@ class RuTrackerIndexer:
             ("login", "Login"),
         ]
         try:
-            sol = self._browser_request("POST", self.login_url, fields)
+            sol = self._browser_request("POST", login_url, fields)
         except Exception as exc:
             self.logger.error("rutracker_login_failed", stage="post_login", error=sanitize_text(exc, 250))
             raise IndexerError(f"RuTracker login failed: {sanitize_text(exc, 200)}") from exc
@@ -227,6 +282,7 @@ class RuTrackerIndexer:
                 has_captcha=self._has_captcha(html),
             )
             raise IndexerError("RuTracker login failed: нет признака успешного входа")
+        self._preferred_host = host
         self.logger.info("rutracker_login_ok")
 
     # ------------------------------------------------------------ search
@@ -257,18 +313,26 @@ class RuTrackerIndexer:
             params = {"nm": search}
             if chunk:
                 params["f"] = ",".join(str(x) for x in chunk)
-            urls.append(self.search_url + "?" + urlencode(params, quote_via=quote))
+            urls.append("/forum/tracker.php?" + urlencode(params, quote_via=quote))
         return urls
+
+    def _ensure_logged_in_any(self) -> None:
+        last_error: Exception | None = None
+        for host in self._ordered_hosts():
+            try:
+                self._ensure_login(host)
+                return
+            except Exception as exc:
+                last_error = exc
+        if last_error is not None:
+            raise last_error
 
     def search(self, query: SearchQuery) -> list[Release]:
         with self._lock:
             urls = self._build_urls(query)
             if not urls:
                 return []
-            state = self._state()
-            if not self._has_login_cookie(state):
-                self._login()
-                state = self._state()
+            self._ensure_logged_in_any()
             releases: list[Release] = []
             seen: set[str] = set()
             errors: list[str] = []
@@ -281,8 +345,6 @@ class RuTrackerIndexer:
                     except Exception as exc:
                         return u, [], exc
 
-                # RuTracker отвечает ~20 с на запрос; чанки категорий (например,
-                # 5000 -> 2 чанка) запрашиваем параллельно, чтобы не суммировать.
                 with ThreadPoolExecutor(max_workers=min(3, len(urls))) as pool:
                     results = list(pool.map(fetch, urls))
             for url, rows, err in results:
@@ -303,36 +365,77 @@ class RuTrackerIndexer:
             offset = max(0, query.offset)
             return releases[offset : offset + max(1, query.limit)]
 
-    def _search_one(self, url: str) -> list[Release]:
-        for attempt in range(2):
-            state = self._state()
-            try:
-                resp = self._http_get(url, state)
-            except HTTPError as exc:
-                raise IndexerError(f"RuTracker request failed: {sanitize_text(exc, 200)}") from exc
-            # RuTracker отдаёт HTML в Windows-1251; без cp1251 русские названия
-            # превращаются в «????».
-            html = resp.body.decode("cp1251", "replace")
-            if self._is_challenge(resp):
-                self.logger.warn("rutracker_challenge_refresh", attempt=attempt + 1)
-                sol = self._browser_request("GET", url)
-                html = str(sol.get("response") or "")
-                if self._is_login_page(html):
-                    self._login()
+    def _search_one(self, path: str) -> list[Release]:
+        last_error = "не удалось выполнить поиск"
+        for host in self._ordered_hosts():
+            hostname = urlsplit(host).hostname or host
+            url = host + path
+            for attempt in range(2):
+                try:
+                    self._ensure_login(host)
+                except Exception as exc:
+                    last_error = sanitize_text(exc, 200)
+                    self.logger.warn(
+                        "rutracker_host_failed", host=hostname, stage="login", error=last_error
+                    )
+                    break
+                state = self._state()
+                try:
+                    resp = self._http_get(url, state)
+                except HTTPError as exc:
+                    last_error = sanitize_text(exc, 200)
+                    self.logger.warn(
+                        "rutracker_host_failed", host=hostname, stage="http", error=last_error
+                    )
+                    break
+                html = resp.body.decode("cp1251", "replace")
+                if self._is_challenge(resp):
+                    self.logger.warn(
+                        "rutracker_challenge_refresh",
+                        host=hostname,
+                        attempt=attempt + 1,
+                    )
+                    sol = {}
+                    try:
+                        sol = self._browser_request("GET", url)
+                    except Exception as exc:
+                        last_error = sanitize_text(exc, 200)
+                        break
+                    finally:
+                        self._close_browser()
+                    html = str(sol.get("response") or "")
+                    if self._is_login_page(html):
+                        try:
+                            self._login(host)
+                        except Exception as exc:
+                            last_error = sanitize_text(exc, 200)
+                            break
+                        continue
+                    self._preferred_host = host
+                    if self._is_logged_in(html):
+                        return self.parse_search(html)
+                    rows = self.parse_search(html)
+                    if rows:
+                        return rows
                     continue
-                if self._is_logged_in(html):
-                    return self.parse_search(html)
-                # после challenge браузер мог отдать страницу поиска без маркера
-                rows = self.parse_search(html)
-                if rows:
-                    return rows
-                continue
-            if self._is_login_page(html) or (not self._is_logged_in(html) and "tracker.php" in str(resp.url)):
-                self.logger.info("rutracker_login_required")
-                self._login()
-                continue
-            return self.parse_search(html)
-        raise IndexerError("RuTracker: не удалось выполнить поиск после входа/challenge")
+                if resp.status != 200:
+                    last_error = f"HTTP {resp.status}"
+                    if resp.status in (429, 500, 502, 503, 504):
+                        break
+                    continue
+                if self._is_login_page(html) or (
+                    not self._is_logged_in(html) and "tracker.php" in str(resp.url)
+                ):
+                    self.logger.info("rutracker_login_required", host=hostname)
+                    try:
+                        self._login(host)
+                    except Exception as exc:
+                        last_error = sanitize_text(exc, 200)
+                        break
+                    continue
+                self._preferred_host = host
+                return self.parse_search(html)
+        raise IndexerError(f"RuTracker: {last_error}")
 
     def parse_search(self, html: str) -> list[Release]:
         root = parse_html(html)
@@ -354,7 +457,7 @@ class RuTrackerIndexer:
             if not title:
                 continue
             details_href = details_a.get("href", "")
-            details = urljoin(self.base_url + "/forum/", details_href)
+            details = urljoin(self._preferred_host + "/forum/", details_href)
             dl_href = dl_a.get("href", "").strip()
             if not _DOWNLOAD_HREF_RE.match(dl_href):
                 continue
@@ -472,34 +575,65 @@ class RuTrackerIndexer:
     def download(self, identifier: str) -> tuple[bytes, str]:
         with self._lock:
             href = self._resolve_download_href(identifier)
-            url = urljoin(self.base_url + "/forum/", href)
-            for attempt in range(2):
-                state = self._state()
-                if not self._has_login_cookie(state):
-                    self._login()
+            last_error = "не удалось скачать .torrent"
+            for host in self._ordered_hosts():
+                hostname = urlsplit(host).hostname or host
+                url = urljoin(host + "/forum/", href)
+                for attempt in range(2):
+                    try:
+                        self._ensure_login(host)
+                    except Exception as exc:
+                        last_error = sanitize_text(exc, 200)
+                        break
                     state = self._state()
-                try:
-                    resp = self._http_get(url, state, accept="application/x-bittorrent,*/*;q=0.8")
-                except HTTPError as exc:
-                    raise IndexerError(f"RuTracker download failed: {sanitize_text(exc, 200)}") from exc
-                if resp.status == 200 and resp.body and not self._is_challenge(resp) and "text/html" not in resp.header("content-type").lower():
-                    name = ""
-                    cd = resp.header("content-disposition")
-                    m = re.search(r"filename\*?=(?:UTF-8''|)?\"?([^\";]+)", cd, re.I)
-                    if m:
-                        from urllib.parse import unquote
+                    try:
+                        resp = self._http_get(
+                            url, state, accept="application/x-bittorrent,*/*;q=0.8"
+                        )
+                    except HTTPError as exc:
+                        last_error = sanitize_text(exc, 200)
+                        self.logger.warn(
+                            "rutracker_host_failed",
+                            host=hostname,
+                            stage="download",
+                            error=last_error,
+                        )
+                        break
+                    if (
+                        resp.status == 200
+                        and resp.body
+                        and not self._is_challenge(resp)
+                        and "text/html" not in resp.header("content-type").lower()
+                    ):
+                        self._preferred_host = host
+                        name = ""
+                        cd = resp.header("content-disposition")
+                        m = re.search(r"filename\*?=(?:UTF-8''|)?\"?([^\";]+)", cd, re.I)
+                        if m:
+                            from urllib.parse import unquote
 
-                        name = unquote(m.group(1)).strip('"')
-                    if not name:
-                        m_t = re.search(r"t=(\d+)", href)
-                        name = f"rutracker-{m_t.group(1) if m_t else 'torrent'}.torrent"
-                    return resp.body, name
-                if self._is_login_page(resp.body.decode("cp1251", "replace")):
-                    self._login()
-                    continue
-                if self._is_challenge(resp):
-                    # обновляем cf_clearance через обычную страницу поиска/индекса
-                    self._browser_request("GET", self.base_url + "/forum/index.php")
-                    continue
-                raise IndexerError(f"RuTracker download returned HTTP {resp.status}")
-            raise IndexerError("RuTracker: не удалось скачать .torrent после обновления сессии")
+                            name = unquote(m.group(1)).strip('"')
+                        if not name:
+                            m_t = re.search(r"t=(\d+)", href)
+                            name = f"rutracker-{m_t.group(1) if m_t else 'torrent'}.torrent"
+                        return resp.body, name
+                    html = resp.body.decode("cp1251", "replace")
+                    if self._is_login_page(html):
+                        try:
+                            self._login(host)
+                        except Exception as exc:
+                            last_error = sanitize_text(exc, 200)
+                            break
+                        continue
+                    if self._is_challenge(resp):
+                        try:
+                            self._browser_request("GET", host + "/forum/index.php")
+                        except Exception as exc:
+                            last_error = sanitize_text(exc, 200)
+                            break
+                        finally:
+                            self._close_browser()
+                        continue
+                    last_error = f"HTTP {resp.status}"
+                    break
+            raise IndexerError(f"RuTracker download failed: {last_error}")

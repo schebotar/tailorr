@@ -92,9 +92,11 @@ JSON-роуты отдают 401 JSON, Torznab — 401 XML `<error>`.
 
 ## RuTracker: браузер и сессия
 
-- По умолчанию используется зеркало `https://rutracker.net`: через WARP
-  `rutracker.org` отдаёт ответ ~20 с, а `.net` — доли секунды (домен меняется
-  через `RUTRACKER_BASE_URL`, оба входят в `ALLOWED_HOSTS`).
+- Два зеркала: `https://rutracker.org` и `https://rutracker.net`. Через прокси
+  периодически одно из них начинает отвечать ~20 с/таймаутом — сервис держит
+  cookies/логин для обоих доменов, пробует основной (`RUTRACKER_BASE_URL`), при
+  таймауте/5xx переключается на запасной (`RUTRACKER_FALLBACK_URL`) и запоминает
+  рабочий. Оба домена входят в `ALLOWED_HOSTS`.
 - Логин — `POST /forum/login.php` (`login_username`, `login_password`,
   `login=Login`) через headful Chromium под Xvfb/CDP из rt-solver: Cloudflare
   managed challenge/Turnstile решается браузером; сессия (cookies
@@ -108,6 +110,8 @@ JSON-роуты отдают 401 JSON, Torznab — 401 XML `<error>`.
   кино-разделов, `5000` — сериальных/ТВ, с чанками по 200 ID.
 - При старте сервис в фоне прогревает сессию (`WARMUP=true`): GET/POST логина и
   решение challenge, чтобы первый поиск из Lampa не ждал холодного входа.
+  После логина/challenge Chromium и Xvfb закрываются (профиль/cookies остаются):
+  headful Chromium с программным GL в простое жрёт ~100% ядра GPU-процессом.
 - Капча при логине (если RuTracker её потребует): автоматически не решается,
   в лог пишется `ERROR rutracker_captcha_required`;
   нужен ручной вход/смена egress IP.
@@ -136,7 +140,7 @@ JSON-роуты отдают 401 JSON, Torznab — 401 XML `<error>`.
 | `PUBLIC_BASE_URL` | внешний URL для ссылок `/download` | `http://localhost:9117` |
 | `API_KEY` | apikey для Lampa/Torznab | пусто |
 | `RUTRACKER_USERNAME` / `RUTRACKER_PASSWORD` | аккаунт RuTracker | пусто |
-| `RUTRACKER_BASE_URL` | домен RuTracker (`.net` быстрее `.org` через WARP) | `https://rutracker.net` |
+| `RUTRACKER_BASE_URL` / `RUTRACKER_FALLBACK_URL` | основной и запасной домены RuTracker (переключение при таймауте) | `https://rutracker.org` / `https://rutracker.net` |
 | `RUTOR_BASE_URL` | базовый URL RuTor | `https://rutor.is` |
 | `RUTOR_FALLBACK_URL` | запасное зеркало RuTor (при 502/сетевых ошибках) | `https://rutor.info` |
 | `RUTRACKER_MIN_INTERVAL_S` | пауза между HTTP-запросами к RuTracker | `2` |
