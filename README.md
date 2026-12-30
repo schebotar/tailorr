@@ -1,10 +1,22 @@
-# tailorr — преемник Jackett: RuTracker + RuTor
+# tailorr — индексер RuTracker + RuTor с Jackett/Torznab-совместимым API
 
 Jackett/Torznab-совместимый индексер для **RuTracker.org** и **RuTor**
-(`rutor.is` / `rutor.info`) в одном контейнере: один сервис на порту `9117`,
-совместимый с API Lampa, qBittorrent, TorrServer и *arr-приложений.
+(`rutor.is` / `rutor.info`) в одном Docker-контейнере: один сервис на порту
+`9117`, совместимый с API Lampa, qBittorrent (плагин Jackett), TorrServer и
+*arr-приложений.
 
 Название: `tailor` (шьём под себя) + `torr`, с двойной `r` как у торрент-сервисов.
+
+Особенности:
+
+- **Python 3, только стандартная библиотека** — без зависимостей и без
+  внешних сборщиков;
+- **RuTracker**: логин и решение Cloudflare managed challenge/Turnstile —
+  через headful Chromium под Xvfb (CDP); поиск и скачивание — обычный HTTP
+  через прокси (опционально, например WARP) или напрямую;
+- **RuTor**: чистый HTTP без браузера и логина, с двумя зеркалами
+  (`rutor.is` / `rutor.info`) и ретраями;
+- один контейнер вместо связки «индексер + прокси для челенджей».
 
 ## Состав
 
@@ -21,10 +33,10 @@ Jackett/Torznab-совместимый индексер для **RuTracker.org**
 │   │   ├── rutor.py           # RuTor: HTTP + разбор HTML, категории по разделам
 │   │   └── base.py            # модели ответов, размеры, ссылки
 │   ├── categories.py          # карты категорий RuTracker/RuTor → Torznab
-│   ├── htmltree.py            # минимальное HTML-дерево (stdlib)
-│   ├── http_client.py         # HTTP через WARP/прокси (stdlib)
+│   ├── htmltree.py            # минимальный HTML-дерево (stdlib)
+│   ├── http_client.py         # HTTP через прокси/напрямую (stdlib)
 │   ├── browser.py / cdp.py / challenge.py / sessions.py / proxy.py
-│   │                          # браузер, Cloudflare/Turnstile, WARP
+│   │                          # браузер, CDP, Cloudflare/Turnstile, сессии, egress
 │   ├── security.py / logging_utils.py / metrics.py
 │   └── data/rutracker_categories.json  # разделы RuTracker → Torznab
 └── tests/                     # unittest без внешних зависимостей
@@ -33,6 +45,8 @@ Jackett/Torznab-совместимый индексер для **RuTracker.org**
 ## API
 
 Слушает `0.0.0.0:9117`; публикуйте только на `127.0.0.1` (или за реверс-прокси).
+Авторизация: `apikey` (или заголовок `X-API-Key`) равен `API_KEY`; без/с
+неверным ключом JSON-роуты отдают 401 JSON, Torznab — 401 XML `<error>`.
 
 ### Jackett-совместимый JSON (Lampa)
 
@@ -76,7 +90,7 @@ GET /api/v2.0/indexers/{rutracker|rutor|all|status:healthy}/results/torznab/api
 - `t=search`/`tvsearch`/`movie`/`music` — RSS с `<torznab:attr>` (`seeders`,
   `peers`, `infohash`, `magneturl`, `category`, …); у RuTracker для
   `tvsearch` к запросу добавляется сезон/серия;
-- `t=get&id=...` — `.torrent` (RuTracker — через сессию/WARP, RuTor — с
+- `t=get&id=...` — `.torrent` (RuTracker — через сессию/прокси, RuTor — с
   `d.rutor.info`).
 
 ### Скачивание и служебное
@@ -87,38 +101,36 @@ GET /api/v2.0/indexers/{rutracker|rutor|all|status:healthy}/results/torznab/api
   счётчики (техстраница).
 - `GET /metrics` — Prometheus-счётчики `tailorr_*`.
 
-Авторизация: `apikey` (или `X-API-Key`) равен `API_KEY`; без/с неверным ключом
-JSON-роуты отдают 401 JSON, Torznab — 401 XML `<error>`.
-
 ## RuTracker: браузер и сессия
 
 - Два зеркала: `https://rutracker.org` и `https://rutracker.net`. Через прокси
-  периодически одно из них начинает отвечать ~20 с/таймаутом — сервис держит
+  периодически одно из них начинает отвечать таймаутами — сервис держит
   cookies/логин для обоих доменов, пробует основной (`RUTRACKER_BASE_URL`), при
   таймауте/5xx переключается на запасной (`RUTRACKER_FALLBACK_URL`) и запоминает
   рабочий. Оба домена входят в `ALLOWED_HOSTS`.
 - Логин — `POST /forum/login.php` (`login_username`, `login_password`,
-  `login=Login`) через headful Chromium под Xvfb/CDP из rt-solver: Cloudflare
-  managed challenge/Turnstile решается браузером; сессия (cookies
-  `bb_session`, `cf_clearance`, UA) хранится в профиле браузера.
+  `login=Login`) через headful Chromium под Xvfb/CDP: Cloudflare managed
+  challenge/Turnstile решается браузером; сессия (cookies `bb_session`,
+  `cf_clearance`, UA) хранится в профиле браузера.
 - Поиск (`tracker.php?nm=...&f=...`) и скачивание (`dl.php?...`) — обычные
-  HTTP-запросы через тот же прокси (`PROXY_URL`) с cookies/UA сессии.
-  Если Cloudflare снова просит challenge или RuTracker перебрасывает на логин,
-  сервис обновляет сессию через браузер/логин и повторяет запрос (не более
-  двух попыток).
-- Категории: 1325 разделов RuTracker сопоставлены с Torznab; `Category[]=2000` разворачивается в `f=...` только
-  кино-разделов, `5000` — сериальных/ТВ, с чанками по 200 ID.
+  HTTP-запросы через тот же прокси (`PROXY_URL`, если задан) с
+  cookies/UA сессии. Если Cloudflare снова просит challenge или RuTracker
+  перебрасывает на логин, сервис обновляет сессию через браузер/логин и
+  повторяет запрос (не более двух попыток).
+- Категории: 1325 разделов RuTracker сопоставлены с Torznab; `Category[]=2000`
+  разворачивается в `f=...` только кино-разделов, `5000` — сериальных/ТВ, с
+  чанками по 200 ID.
 - При старте сервис в фоне прогревает сессию (`WARMUP=true`): GET/POST логина и
-  решение challenge, чтобы первый поиск из Lampa не ждал холодного входа.
-  После логина/challenge Chromium и Xvfb закрываются (профиль/cookies остаются):
+  решение challenge, чтобы первый поиск не ждал холодного входа. После
+  логина/challenge Chromium и Xvfb закрываются (профиль/cookies остаются):
   headful Chromium с программным GL в простое жрёт ~100% ядра GPU-процессом.
 - Капча при логине (если RuTracker её потребует): автоматически не решается,
-  в лог пишется `ERROR rutracker_captcha_required`;
-  нужен ручной вход/смена egress IP.
+  в лог пишется `ERROR rutracker_captcha_required`; нужен ручной вход/смена
+  egress IP.
 
 ## RuTor
 
-- Только HTTP через WARP, без браузера и логина.
+- Только HTTP, без браузера и логина.
 - Поиск по разделам rutor (`/search/0/{cat}/0/0/{query}`), запросы к разным
   категориям одного поиска выполняются параллельно (до 2), с паузой
   `RUTOR_MIN_INTERVAL_S` между стартами. При 429/5xx/сетевых ошибках — до двух
@@ -131,8 +143,8 @@ JSON-роуты отдают 401 JSON, Torznab — 401 XML `<error>`.
 
 ## Переменные окружения
 
-Секреты (`API_KEY`, `RUTRACKER_USERNAME`, `RUTRACKER_PASSWORD`) — через `--env-file`
-или переменные окружения; в репозиторий не коммитятся.
+Секреты (`API_KEY`, `RUTRACKER_USERNAME`, `RUTRACKER_PASSWORD`) — через
+`--env-file` или переменные окружения; в репозиторий не коммитятся.
 
 | Переменная | Назначение | По умолчанию |
 |---|---|---|
@@ -150,24 +162,33 @@ JSON-роуты отдают 401 JSON, Torznab — 401 XML `<error>`.
 | `MAX_TIMEOUT_MS` / `MIN_REQUEST_INTERVAL_S` | таймаут и пауза браузерных навигаций | `180000`, `8` |
 | `SESSION_IDLE_S` | TTL сессий браузера (`0` — не удалять) | `0` |
 | `CHROME_BIN`, `DISPLAY`, `XVFB` | Chromium/Xvfb | `/usr/bin/chromium`, `:99`, `1920x1080x24` |
-| `PROXY_URL` | WARP/внешний прокси | `(пусто — напрямую)` |
-| `REQUIRE_WARP` | требовать `warp=on` в `cdn-cgi/trace` | `true` |
+| `PROXY_URL` | прокси для всего egress (`socks5://…`, `http://…`); **пусто — запросы идут напрямую** | пусто |
+| `PROXY_USERNAME` / `PROXY_PASSWORD` | учётные данные прокси | пусто |
+| `REQUIRE_WARP` | проверять `warp=on` в `cdn-cgi/trace` (имеет смысл только с `PROXY_URL`) | `false` |
 | `ALLOWED_HOSTS` | allowlist хостов для HTTP/браузера | `rutracker.org,rutracker.net,rutor.is,rutor.info,d.rutor.info` |
 | `CHALLENGE_QUIET_S` | окно авто-проверок Cloudflare без DOM-опроса | `28` |
 | `SCREENSHOT_ON_ERROR`, `TZ`, `LOG_LEVEL` | диагностика/время/логи | `true`, `Europe/Moscow`, `info` |
-| `ALLOW_DIRECT` | только для локальной отладки, в production **не включать** | `false` |
 
 ## Сборка и запуск
 
-Образ собирается локально:
+Локальная сборка:
 
 ```sh
 docker build -t tailorr .
+```
+
+Запуск (например, без прокси — напрямую):
+
+```sh
 docker run -d --name tailorr \
   --env-file tailorr.env \
   -p 127.0.0.1:9117:9117 \
+  -v tailorr-data:/var/lib/tailorr \
   tailorr
 ```
+
+`tailorr.env` — как минимум `API_KEY`, `RUTRACKER_USERNAME`, `RUTRACKER_PASSWORD`.
+Для доступа через прокси добавьте `PROXY_URL` (и, если нужно, `REQUIRE_WARP=true`).
 
 Проверка:
 
@@ -180,16 +201,29 @@ curl -s 'http://127.0.0.1:9117/api/v2.0/indexers/all/results?apikey='"$KEY"'&Que
 ## Тесты
 
 ```sh
-python -m unittest discover -v
+python -m unittest discover -s tests -v
 ```
+
+Тесты офлайн: живые трекеры не дёргаются.
+
+## Релиз через CI
+
+Тег `vX.Y.Z` в репозитории → GitHub Actions собирает образ (`linux/amd64`,
+`linux/arm64`) и публикует его в GHCR **`ghcr.io/schebotar/tailorr`**
+(`:latest`, `:vX.Y.Z`, `:X.Y-<sha7>`), создаёт GitHub Release. Версия тега
+сверяется с `VERSION` в `tailorr/__init__.py`.
+
+На каждый PR и push в `master` гоняются проверки (`.github/workflows/ci.yml`):
+тесты, линт workflow-файлов, поиск утечек, сборка образа.
 
 ## Безопасность
 
 - Публикуйте порт только на `127.0.0.1` или за реверс-прокси; `/health` и
   `/metrics` — служебные, снаружи их не публикуют.
 - Контейнер: uid 1000, без привилегий; API-запросы — только под `API_KEY`.
-- Трафик можно гнать через прокси (`PROXY_URL`, например WARP); при пустом
-  `PROXY_URL` — напрямую.
+- Трафик можно гнать через прокси (`PROXY_URL`, например WARP — тогда
+  `REQUIRE_WARP=true` проверяет, что egress действительно через WARP); при
+  пустом `PROXY_URL` — напрямую.
 - Пароль RuTracker, cookies и HTML логина не пишутся в логи и ответы; пароль
   передаётся только в браузерный POST при логине.
 - `ALLOWED_HOSTS` ограничивает и браузер, и HTTP-клиент; URL скачивания
